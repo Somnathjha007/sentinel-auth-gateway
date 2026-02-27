@@ -1,0 +1,141 @@
+version: "3.9"
+
+networks:
+  sentinel-public:
+    driver: bridge
+  sentinel-private:
+    driver: bridge
+    internal: true
+
+volumes:
+  authentik_pg_data:
+  kong_pg_data:
+
+services:
+
+  ############################################
+  # DATABASES
+  ############################################
+
+  authentik-db:
+    image: postgres:15
+    container_name: sentinel-authentik-db
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: authentik
+    volumes:
+      - authentik_pg_data:/var/lib/postgresql/data
+    networks:
+      - sentinel-private
+
+  kong-db:
+    image: postgres:15
+    container_name: sentinel-kong-db
+    environment:
+      POSTGRES_DB: kong
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kong
+    volumes:
+      - kong_pg_data:/var/lib/postgresql/data
+    networks:
+      - sentinel-private
+
+  redis:
+    image: redis:7
+    container_name: sentinel-redis
+    networks:
+      - sentinel-private
+
+  ############################################
+  # AUTHENTIK
+  ############################################
+
+  authentik-server:
+    image: ghcr.io/goauthentik/server:latest
+    container_name: sentinel-authentik
+    command: server
+    restart: no
+    depends_on:
+      - authentik-db
+      - redis
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_SECRET_KEY: change-this-in-production
+    ports:
+      - "9000:9000"
+    networks:
+      - sentinel-public
+      - sentinel-private
+
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:latest
+    container_name: sentinel-authentik-worker
+    command: worker
+    restart: no
+    depends_on:
+      - authentik-db
+      - redis
+    environment:
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_SECRET_KEY: change-this-in-production
+    networks:
+      - sentinel-private
+
+  ############################################
+  # KONG MIGRATION
+  ############################################
+
+  kong-migrations:
+    image: kong:3.6
+    container_name: sentinel-kong-migrations
+    depends_on:
+      - kong-db
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-db
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+    command: kong migrations bootstrap
+    networks:
+      - sentinel-private
+
+  ############################################
+  # KONG GATEWAY
+  ############################################
+
+  kong:
+    image: kong:3.6
+    container_name: sentinel-kong
+    restart: no
+    depends_on:
+      - kong-db
+      - kong-migrations
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-db
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_ADMIN_GUI_LISTEN: 0.0.0.0:8002
+    ports:
+      - "8000:8000"   # Public Proxy
+      - "8001:8001"   # Admin API
+      - "8002:8002"   # Kong Manager UI
+    networks:
+      - sentinel-public
+      - sentinel-private
+
+    
